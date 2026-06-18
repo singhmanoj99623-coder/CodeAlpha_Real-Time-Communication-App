@@ -1,0 +1,85 @@
+'use client'
+import { DndContext, DragEndEvent } from '@dnd-kit/core'
+import { SortableContext, useSortable } from '@dnd-kit/sortable'
+import { useEffect } from 'react'
+import { io } from 'socket.io-client'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+
+const socket = io()
+
+export default function ProjectPage({ params }: { params: { id: string } }) {
+  const qc = useQueryClient()
+  const { data: project } = useQuery({
+    queryKey: ['project', params.id],
+    queryFn: () => fetch(`/api/projects/${params.id}`).then(r => r.json())
+  })
+
+  useEffect(() => {
+    socket.emit('join-project', params.id)
+    socket.on('task:assigned', () => qc.invalidateQueries({ queryKey: ['project', params.id] }))
+    socket.on('task:moved', () => qc.invalidateQueries({ queryKey: ['project', params.id] }))
+    socket.on('comment:new', () => qc.invalidateQueries({ queryKey: ['project', params.id] }))
+    return () => socket.off()
+  }, [params.id])
+
+  const moveTask = useMutation({
+    mutationFn: (data: any) => fetch(`/api/tasks/${data.taskId}/move`, {
+      method: 'PUT', body: JSON.stringify(data)
+    })
+  })
+
+  const handleDragEnd = (e: DragEndEvent) => {
+    const { active, over } = e
+    if (!over) return
+    moveTask.mutate({
+      taskId: active.id,
+      boardId: over.id,
+      order: Date.now(),
+      projectId: params.id
+    })
+  }
+
+  return (
+    <DndContext onDragEnd={handleDragEnd}>
+      <div className="flex gap-4 p-4 overflow-x-auto">
+        {project?.boards.sort((a,b) => a.order - b.order).map(board => (
+          <Board key={board.id} board={board} projectId={params.id} />
+        ))}
+      </div>
+    </DndContext>
+  )
+}
+
+function Board({ board, projectId }) {
+  return (
+    <div className="w-72 bg-gray-100 rounded p-3 flex-shrink-0">
+      <h3 className="font-bold mb-3">{board.name}</h3>
+      <SortableContext items={board.tasks}>
+        {board.tasks.sort((a,b) => a.order - b.order).map(task =>
+          <TaskCard key={task.id} task={task} projectId={projectId} />
+        )}
+      </SortableContext>
+      <AddTask boardId={board.id} projectId={projectId} />
+    </div>
+  )
+}
+
+function TaskCard({ task, projectId }) {
+  const { attributes, listeners, setNodeRef } = useSortable({ id: task.id })
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      <div ref={setNodeRef} {...attributes} {...listeners}
+           onClick={() => setOpen(true)}
+           className="bg-white p-3 rounded mb-2 shadow cursor-pointer hover:shadow-md">
+        <p className="font-medium">{task.title}</p>
+        <div className="flex justify-between items-center mt-2">
+          {task.assignee? <img src={task.assignee.image} className="w-6 h-6 rounded-full" /> : <span />}
+          {task.comments?.length > 0 && <span className="text-xs text-gray-500">💬 {task.comments.length}</span>}
+        </div>
+      </div>
+      {open && <TaskModal task={task} onClose={() => setOpen(false)} projectId={projectId} />}
+    </>
+  )
+}
